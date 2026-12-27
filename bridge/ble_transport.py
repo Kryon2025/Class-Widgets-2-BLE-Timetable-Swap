@@ -234,12 +234,20 @@ class BleTransport(threading.Thread):
             raise RuntimeError(f"无法启动 BLE 扫描（请确认电脑蓝牙已打开）: {describe_error(exc)}") from exc
         self._scan_attempts += 1
         if self._scan_attempts == 1:
-            log.info("BLE 扫描已开始，等待手表 CW2-Watch 广播…")
+            log.info("BLE 扫描已开始，等待换课遥控端（手机 CW2Phone / 手表 CW2Watch）广播…")
+        prefer_phone = bool(getattr(self, "prefer_phone", True))
+        # 之前只要扫到任意一台就立刻结束（常常是手表先广播），「优先连接手机」实际没机会等到手机。
+        # 现在：若还没看到偏好类型的设备，最多再等 preferred_grace 秒，让手机/手表都有机会出现在广播里。
+        started_at = time.monotonic()
+        deadline = started_at + self.scan_seconds
+        preferred_grace = min(2.0, self.scan_seconds)
+        grace_deadline = started_at + preferred_grace
         try:
-            deadline = time.monotonic() + self.scan_seconds
             while time.monotonic() < deadline and not self._stop_flag.is_set():
                 if found:
-                    break
+                    has_preferred = any((addr in phone_addrs) == prefer_phone for addr in found)
+                    if has_preferred or time.monotonic() >= grace_deadline:
+                        break
                 await asyncio.sleep(0.15)
         finally:
             try:
@@ -248,13 +256,12 @@ class BleTransport(threading.Thread):
                 pass
         if not found:
             if self._scan_attempts == 1 or self._scan_attempts % 12 == 0:
-                log.info("BLE 已扫描 %d 次，暂未发现手表 CW2-Watch，继续等待…", self._scan_attempts)
+                log.info("BLE 已扫描 %d 次，暂未发现换课遥控端广播，继续等待…", self._scan_attempts)
             else:
-                log.debug("BLE 扫描 %d 次，未发现手表", self._scan_attempts)
+                log.debug("BLE 扫描 %d 次，未发现遥控端", self._scan_attempts)
             return None
         # 先按「手机/手表」偏好分组（由插件设置的优先连接手机开关决定），再优先名字匹配的，最后按地址稳定排序。
         # 旧版手机端没有 0x4B57 标记时会被归为手表一类。
-        prefer_phone = bool(getattr(self, "prefer_phone", True))
 
         def _rank(d: Any) -> tuple[int, int, str]:
             addr = getattr(d, "address", "")

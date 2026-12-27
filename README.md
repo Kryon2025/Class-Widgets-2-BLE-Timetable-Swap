@@ -112,7 +112,7 @@ com.kryon.cw2watch/                     本仓库 = 电脑端插件（Class-Widg
 ```powershell
 # 用 CW2 测试环境（_qt610，带 PySide6 3.13）跑电脑端测试
 cd tests
-python -m unittest test_protocol test_host_logic test_bridge_manager test_apk_download
+python -m unittest test_protocol test_host_logic test_bridge_manager test_apk_download test_ble_scan
 set QT_QPA_PLATFORM=offscreen
 python qml_check.py
 
