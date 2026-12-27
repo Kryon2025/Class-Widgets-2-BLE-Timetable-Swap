@@ -1,0 +1,12 @@
+{
+  "id": "com.kryon.cw2watch",
+  "name": "蓝牙换课",
+  "version": "0.1.0",
+  "api_version": "~=0.7.0",
+  "entry": "main.py",
+  "author": "Kryon",
+  "description": "通过手机/手表遥控端实现蓝牙换课，手机端和手表端统称为“换课遥控端”。",
+  "url": "https://github.com/Kryon2025/Class-Widgets-2-BLE-Timetable-Swap",
+  "icon": "icon.png",
+  "readme": "README.md"
+}

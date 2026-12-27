@@ -1,0 +1,10 @@
+[project]
+name = "com-kryon-cw2watch"
+version = "0.1.0"
+description = "Class Widgets 2 BLE Timetable Swap (蓝牙换课): remote timetable swap over BLE for phone/watch clients."
+requires-python = ">=3.9"
+dependencies = []
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
