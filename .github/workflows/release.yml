@@ -32,7 +32,6 @@ jobs:
 
       # 插件广场发布是可选步骤：仓库未配置 CWPT_TOKEN（或令牌失效）时不阻塞 GitHub Release 产出。
       - name: Publish to plugin registry
-        if: ${{ secrets.CWPT_TOKEN != '' }}
         continue-on-error: true
         env:
           CWPT_TOKEN: ${{ secrets.CWPT_TOKEN }}
