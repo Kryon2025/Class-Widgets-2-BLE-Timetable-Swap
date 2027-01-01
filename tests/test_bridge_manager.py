@@ -292,6 +292,30 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.manager.status_snapshot()["state"], "scanning")
         self.assertFalse(self.manager.connected)
 
+    def test_lindong_notifications_for_discovery_and_connection(self):
+        notes = []
+        self.manager.set_notify_callback(lambda title, message, level, duration: notes.append((title, message, level, duration)))
+        self.manager.events.put({"type": "discovered", "name": "CW2-Watch", "address": "AA:01", "kind": "watch"})
+        self.manager.events.put({"type": "discovered", "name": "realme", "address": "BB:02", "kind": "phone"})
+        self.manager.events.put({"type": "discovered", "name": "Mystery", "address": "CC:03", "kind": "device"})
+        self.manager.process_events()
+        self.assertEqual([n[0] for n in notes], ["发现疑似 CW2 手表端", "发现疑似 CW2 手机端", "发现疑似 CW2 设备"])
+        self.assertIn("AA:01", notes[0][1])
+        self.assertNotIn("手表", notes[1][1])
+        # 已连接手表 / 手机时分别提示
+        self.fake.connected = True
+        self.manager.events.put({"type": "status", "state": "ready", "detail": "已连接 CW2-Watch（MTU 分片 20 字节）",
+                                 "deviceKind": "watch", "deviceName": "CW2-Watch"})
+        self.manager.process_events()
+        self.assertEqual(notes[-1][0], "已连接手表")
+        self.assertIn("CW2-Watch", notes[-1][1])
+        self.manager.events.put({"type": "status", "state": "ready", "detail": "已连接 realme（MTU 分片 500 字节）",
+                                 "deviceKind": "phone", "deviceName": "realme RMX5200"})
+        self.manager.process_events()
+        self.assertEqual(notes[-1][0], "已连接手机")
+        self.assertIn("realme RMX5200", notes[-1][1])
+        self.assertEqual(notes[-1][2], 1)
+
     def test_last_error_cleared_after_ready(self):
         self.manager.events.put({"type": "status", "state": "error", "detail": "BleakCharacteristicNotFoundError"})
         self.manager.process_events()

@@ -64,6 +64,7 @@ class BridgeManager(QObject):
         self._timer.timeout.connect(self.process_events)
         self._transport_factory = BleTransport
         self._prefer_phone = True
+        self._notify_callback: Any = None
 
     # ── 生命周期 ─────────────────────────────────────────────
 
@@ -139,6 +140,19 @@ class BridgeManager(QObject):
         except Exception:
             pass
 
+    def set_notify_callback(self, callback: Any) -> None:
+        """设置宿主灵动通知回调：callback(title, message, level, duration)。"""
+        self._notify_callback = callback
+
+    def _notify(self, title: str, message: str, level: int = 0, duration: int = 4000) -> None:
+        callback = self._notify_callback
+        if callback is None:
+            return
+        try:
+            callback(title, message, level, duration)
+        except Exception:
+            pass
+
     def set_prefer_phone(self, value: bool) -> None:
         # 更新「优先连接手机」偏好；若当前连着非偏好设备则重启扫描以改连。
         value = bool(value)
@@ -172,15 +186,36 @@ class BridgeManager(QObject):
                 break
             kind = event.get("type")
             if kind == "status":
-                self._on_status(event.get("state", ""), event.get("detail", ""))
+                self._on_status(event.get("state", ""), event.get("detail", ""),
+                                event.get("deviceKind", ""), event.get("deviceName", ""))
             elif kind == "message":
                 self._on_message(event.get("msg"))
+            elif kind == "discovered":
+                self._on_discovered(event)
             elif kind == "disconnected":
                 self.service.reset_session()
                 self._last_digest = None
                 self.last_ready_at = None
 
-    def _on_status(self, state: str, detail: str) -> None:
+    def _on_discovered(self, event: dict[str, Any]) -> None:
+        """扫描到疑似 CW2 手表/手机时发一条灵动通知（每个地址每次桥接只提示一次）。"""
+        kind = str(event.get("kind") or "device")
+        name = str(event.get("name") or "CW2 设备")
+        address = str(event.get("address") or "")
+        if kind == "phone":
+            title = "发现疑似 CW2 手机端"
+            kind_label = "手机端"
+        elif kind == "watch":
+            title = "发现疑似 CW2 手表端"
+            kind_label = "手表端"
+        else:
+            title = "发现疑似 CW2 设备"
+            kind_label = "设备"
+        message = name + ((" · " + address) if address else "") + "，正在尝试连接…"
+        self._log(f"扫描到疑似 CW2 {kind_label}：{name}" + (f"（{address}）" if address else ""))
+        self._notify(title, message, level=0, duration=4000)
+
+    def _on_status(self, state: str, detail: str, device_kind: str = "", device_name: str = "") -> None:
         self.state = state or STATUS_STOPPED
         self.detail = detail or ""
         if state == STATUS_READY:
@@ -188,6 +223,13 @@ class BridgeManager(QObject):
             # 新连接成功即清除上一次订阅失败等旧错误，避免成功状态旁边继续显示过期错误
             self.last_error = ""
             self._log(f"遥控端已连接：{detail}")
+            if device_kind == "phone":
+                title = "已连接手机"
+            elif device_kind == "watch":
+                title = "已连接手表"
+            else:
+                title = "已连接遥控端"
+            self._notify(title, device_name or detail or "设备已连接", level=1, duration=4000)
             transport = self._transport
             if transport is not None:
                 try:

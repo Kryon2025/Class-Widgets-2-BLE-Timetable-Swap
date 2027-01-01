@@ -129,6 +129,32 @@ class BleScanTests(unittest.IsolatedAsyncioTestCase):
         dev = await transport._scan(FakeScanner)
         self.assertEqual(dev.address, pd.address)
 
+    async def test_discovery_notification_events_emitted_once_per_address(self):
+        wd, wa = watch()
+        pd, pa = phone()
+        FakeScanner.script = [(0.0, wd, wa), (0.2, pd, pa)]
+        events = queue.Queue()
+        transport = BleTransport(events, scan_seconds=1.2)
+        transport.prefer_phone = True
+        await transport._scan(FakeScanner)
+        discovered = []
+        while not events.empty():
+            ev = events.get_nowait()
+            if ev.get("type") == "discovered":
+                discovered.append(ev)
+        self.assertEqual([e["kind"] for e in discovered], ["watch", "phone"])
+        self.assertEqual(discovered[0]["name"], "CW2-Watch")
+        self.assertEqual(discovered[1]["address"], pd.address)
+        # 同一地址第二轮不再重复发发现事件
+        FakeScanner.script = [(0.0, wd, wa)]
+        await transport._scan(FakeScanner)
+        repeated = []
+        while not events.empty():
+            ev = events.get_nowait()
+            if ev.get("type") == "discovered":
+                repeated.append(ev)
+        self.assertEqual(repeated, [])
+
     async def test_nothing_found_returns_none(self):
         FakeScanner.script = []
         transport = BleTransport(queue.Queue(), scan_seconds=0.4)

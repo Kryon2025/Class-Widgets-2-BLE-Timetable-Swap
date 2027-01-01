@@ -169,7 +169,6 @@ def main() -> int:
 
     check(ev("typeof backend") == "object" and ev("backend !== null"), "backend 注入成功")
     check(ev("info.statusLabel") == "已连接并已配对", "info 通过 backend.getWatchStatus() 填充", ev("info"))
-    check(ev("info.pairCode") == "123456", "配对码显示", ev("info.pairCode"))
     check(ev("info.boundDevices.length") == 1 and ev("info.boundDevices[0].name") == "OPPO Watch X2", "已绑定设备列表", ev("info.boundDevices"))
     check(ev("info.log.length") == 2, "日志列表", ev("info.log"))
     sw = obj.findChild(QObject, "enabledSwitch")
@@ -178,11 +177,6 @@ def main() -> int:
     # 通过 QML 的函数改状态
     ev('showMessage(true, "测试消息")')
     check(ev("message") == "测试消息" and ev("messageOk") is True, "showMessage 生效")
-
-    # 点击「换一个配对码」按钮的逻辑：调用 backend.regeneratePairCode 后刷新
-    ev("backend.regeneratePairCode()")
-    ev("reload()")
-    check(ev("info.pairCode") == "654321", "换配对码后界面刷新", ev("info.pairCode"))
 
     # 解绑 / 立即同步 按钮在 QML 里调用 backend 的这两个槽
     ev('backend.unbindDevice("w-abc123")')

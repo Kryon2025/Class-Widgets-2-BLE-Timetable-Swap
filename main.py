@@ -40,7 +40,7 @@ from bridge.logbook import ALLOWED_RETENTION_DAYS, DEFAULT_RETENTION_DAYS, LogBo
 from bridge.protocol import describe_error
 
 PLUGIN_ID = "com.kryon.cw2watch"
-PLUGIN_VERSION = "0.3.0"
+PLUGIN_VERSION = "0.4.0"
 
 
 class _LoguruBridge(logging.Handler):
@@ -88,6 +88,7 @@ class Plugin(CW2Plugin):
         self._apk_downloads: Optional[ApkDownloadManager] = None
         self._logbook: Optional[LogBook] = None
         self._add_device: Optional[dict[str, Any]] = None
+        self._notify_provider: Any = None
 
     # ── 生命周期 ─────────────────────────────────────────────
 
@@ -130,6 +131,17 @@ class Plugin(CW2Plugin):
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"[cw2watch] 注册配置模型失败: {exc}")
         self._normalize_config()
+        # 注册官方灵动通知提供者（供扫描发现 / 已连接提示使用）；不镜像为系统通知
+        try:
+            self._notify_provider = self.api.notification.register_provider(
+                provider_id=getattr(self, "pid", None) or PLUGIN_ID,
+                name="蓝牙换课",
+                icon="icon.png",
+                use_system_notify=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._notify_provider = None
+            logger.warning(f"[cw2watch] 注册灵动通知提供者失败: {exc}")
         try:
             self._logbook = LogBook(
                 PLUGIN_DIR / "logs",
@@ -150,6 +162,7 @@ class Plugin(CW2Plugin):
             )
             self._manager = BridgeManager(self._service, parent=self)
             self._manager.configure_logging(self._logbook, bool(getattr(self._config, "record_logs", True)))
+            self._manager.set_notify_callback(self._notify)
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"[cw2watch] 初始化桥接失败: {exc}")
             self._runtime_error = describe_error(exc)
@@ -186,6 +199,7 @@ class Plugin(CW2Plugin):
             pass
         self._manager = None
         self._service = None
+        self._notify_provider = None
         try:
             if self._log_handler is not None:
                 logging.getLogger("cw2watch").removeHandler(self._log_handler)
@@ -272,6 +286,16 @@ class Plugin(CW2Plugin):
             logger.exception("[cw2watch] 启动蓝牙桥接失败")
 
     # ── 设置页 backend（QML 里通过 backend.xxx() 调用）────────────
+
+    def _notify(self, title: str, message: str = "", level: int = 0, duration: int = 4000) -> None:
+        """向官方灵动通知提供者推送一条通知；由宿主通知设置统一管控是否显示/播放提示音。"""
+        provider = self._notify_provider
+        if provider is None:
+            return
+        try:
+            provider.push(level=int(level), title=str(title), message=str(message or ""), duration=int(duration), closable=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[cw2watch] 发送灵动通知失败: {exc}")
 
     def _add_device_state(self) -> dict[str, Any]:
         """添加设备向导的当前状态；pair_ok 且晚于本次向导开始即视为绑定成功。"""

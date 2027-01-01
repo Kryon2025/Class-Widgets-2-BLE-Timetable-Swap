@@ -200,45 +200,6 @@ PluginPage {
 
     SettingCard {
         Layout.fillWidth: true
-        icon.name: "ic_fluent_password_20_regular"
-        title: "配对码"
-        description: "在换课遥控端（手机端 CW2Phone 或手表端 CW2Watch）的配对页输入这 6 位数字即可绑定。配对码不会随重启改变；重新生成后，已绑定的遥控端不受影响。"
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            RowLayout {
-                spacing: 14
-                Text {
-                    font.family: "Consolas"
-                    font.pixelSize: 30
-                    font.bold: true
-                    color: Theme.currentTheme.colors.primaryColor
-                    text: page.info.pairCode || "······"
-                }
-                Button {
-                    text: "换一个配对码"
-                    onClicked: {
-                        if (!backend) return
-                        var code = backend.regeneratePairCode()
-                        page.showMessage(true, "新的配对码：" + code)
-                        page.reload()
-                    }
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: "电脑名：" + (page.info.hostName || "—")
-            }
-        }
-    }
-
-    SettingCard {
-        Layout.fillWidth: true
         icon.name: "ic_fluent_phone_check_update_20_regular"
         title: "已配对的遥控端"
         description: "点击「添加设备」在新窗口中按步骤绑定手机、手表或其他设备；换设备或送修前可以在这里解除绑定。"

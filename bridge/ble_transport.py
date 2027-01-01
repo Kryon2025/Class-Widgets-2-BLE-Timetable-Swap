@@ -60,6 +60,9 @@ class BleTransport(threading.Thread):
         self._client: Any = None
         self._connected = threading.Event()
         self._devices_seen: dict[str, str] = {}
+        self._device_kinds: dict[str, str] = {}
+        self._connected_kind = ""
+        self._connected_name = ""
         self._sent_messages = 0
         self._recv_messages = 0
         self._scan_attempts = 0
@@ -127,7 +130,9 @@ class BleTransport(threading.Thread):
                 log.info("BLE %s %s", state, detail)
             elif state == STATUS_SCANNING:
                 log.debug("BLE scanning")
-            self.events.put({"type": "status", "state": state, "detail": detail, "ts": time.time()})
+            self.events.put({"type": "status", "state": state, "detail": detail, "ts": time.time(),
+                             "deviceKind": getattr(self, "_connected_kind", ""),
+                             "deviceName": getattr(self, "_connected_name", "")})
         except Exception:
             pass
 
@@ -223,7 +228,14 @@ class BleTransport(threading.Thread):
                 found[addr] = device
                 if is_phone:
                     phone_addrs.add(addr)
+                kind = "phone" if is_phone else ("watch" if name.startswith(self.name_prefix) else "device")
+                self._device_kinds[addr] = kind
+                is_new = addr not in self._devices_seen
                 self._devices_seen[addr] = name + ("（手机）" if is_phone else "")
+                if is_new:
+                    # 只对本次运行中首次遇到的地址提示一次，避免每轮扫描重复弹通知
+                    self.events.put({"type": "discovered", "name": name or addr,
+                                     "address": addr, "kind": kind, "ts": time.time()})
             except Exception:
                 pass
 
@@ -342,6 +354,9 @@ class BleTransport(threading.Thread):
         self._connected.set()
         self._sent_messages = 0
         mtu = self._chunk_size(client)
+        addr = getattr(device, "address", "")
+        self._connected_kind = self._device_kinds.get(addr, "watch" if str(device_label).startswith(self.name_prefix) else "device")
+        self._connected_name = str(device_label)
         self._emit_status(STATUS_READY, f"已连接 {device_label}（MTU 分片 {mtu} 字节）")
         log.info("BLE 已连接 %s", device_label)
 
