@@ -318,10 +318,21 @@ class BleTransport(threading.Thread):
                 decoder.reset()
                 self._emit_status(STATUS_ERROR, f"收到损坏的数据帧: {exc}")
 
-        try:
-            await client.start_notify(TX_CHAR_UUID, on_notify)
-        except Exception as exc:  # noqa: BLE001
-            self._emit_status(STATUS_ERROR, f"订阅手表通知失败: {describe_error(exc)}")
+        # GATT 表刚注册完时个别手机/系统会短暂缺少 TX 特征（CharacteristicNotFound）；
+        # 不立刻判死，连续重试几次（错开服务可见的瞬间），失败后才报错并断开重连。
+        notify_error: Exception | None = None
+        for attempt in range(4):
+            try:
+                await client.start_notify(TX_CHAR_UUID, on_notify)
+                notify_error = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                notify_error = exc
+                if self._stop_flag.is_set():
+                    break
+                await asyncio.sleep(0.28)
+        if notify_error is not None:
+            self._emit_status(STATUS_ERROR, f"订阅遥控端通知失败: {describe_error(notify_error)}")
             try:
                 await client.disconnect()
             except Exception:

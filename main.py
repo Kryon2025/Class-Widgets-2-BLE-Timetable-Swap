@@ -18,6 +18,7 @@ import logging
 import os
 import secrets
 import sys
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -35,16 +36,23 @@ from ClassWidgets.SDK import CW2Plugin, ConfigBaseModel, PluginAPI
 from bridge.apk_download import APK_SPECS, PHONE_REPO_URL, PLUGIN_REPO_URL, WATCH_REPO_URL, ApkDownloadManager
 from bridge.bridge_manager import BridgeManager
 from bridge.host_service import HostService, generate_pair_code
+from bridge.logbook import ALLOWED_RETENTION_DAYS, DEFAULT_RETENTION_DAYS, LogBook, normalize_retention_days
 from bridge.protocol import describe_error
 
 PLUGIN_ID = "com.kryon.cw2watch"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.2.1"
 
 
 class _LoguruBridge(logging.Handler):
     """把 bridge/* 的 stdlib logging 转到宿主的 loguru 日志文件，方便设置页/日志排障。"""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.enabled = True
+
     def emit(self, record: logging.LogRecord) -> None:
+        if not getattr(self, "enabled", True):
+            return
         try:
             level = record.levelname if record.levelname in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL") else "INFO"
             logger.opt(depth=1).log(level, "[cw2watch] " + record.getMessage())
@@ -62,6 +70,9 @@ class WatchConfig(ConfigBaseModel):
     device_names: dict[str, str] = {}
     # 同时发现手机与手表时优先连接哪一类：True=手机，False=手表
     prefer_phone: bool = True
+    # 是否记录插件日志（蓝牙连接、配对、同步与错误）及自动清理保留天数
+    record_logs: bool = True
+    log_retention_days: int = DEFAULT_RETENTION_DAYS
 
 
 class Plugin(CW2Plugin):
@@ -75,6 +86,7 @@ class Plugin(CW2Plugin):
         self._start_timer: Optional[QTimer] = None
         self._log_handler: Optional[_LoguruBridge] = None
         self._apk_downloads: Optional[ApkDownloadManager] = None
+        self._logbook: Optional[LogBook] = None
 
     # ── 生命周期 ─────────────────────────────────────────────
 
@@ -118,6 +130,17 @@ class Plugin(CW2Plugin):
             logger.exception(f"[cw2watch] 注册配置模型失败: {exc}")
         self._normalize_config()
         try:
+            self._logbook = LogBook(
+                PLUGIN_DIR / "logs",
+                enabled=bool(getattr(self._config, "record_logs", True)),
+                retention_days=normalize_retention_days(getattr(self._config, "log_retention_days", DEFAULT_RETENTION_DAYS)),
+            )
+            if self._log_handler is not None:
+                self._log_handler.enabled = bool(getattr(self._config, "record_logs", True))
+        except Exception as exc:  # noqa: BLE001
+            self._logbook = None
+            logger.warning(f"[cw2watch] 初始化日志簿失败: {exc}")
+        try:
             self._service = HostService(
                 app=self.api._app,
                 config=self._config,
@@ -125,6 +148,7 @@ class Plugin(CW2Plugin):
                 save=self._save_config,
             )
             self._manager = BridgeManager(self._service, parent=self)
+            self._manager.configure_logging(self._logbook, bool(getattr(self._config, "record_logs", True)))
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"[cw2watch] 初始化桥接失败: {exc}")
             self._runtime_error = describe_error(exc)
@@ -191,8 +215,31 @@ class Plugin(CW2Plugin):
         if not isinstance(getattr(self._config, "prefer_phone", None), bool):
             self._config.prefer_phone = True
             changed = True
+        if not isinstance(getattr(self._config, "record_logs", None), bool):
+            self._config.record_logs = True
+            changed = True
+        days = normalize_retention_days(getattr(self._config, "log_retention_days", DEFAULT_RETENTION_DAYS))
+        if getattr(self._config, "log_retention_days", None) != days:
+            self._config.log_retention_days = days
+            changed = True
         if changed:
             self._save_config()
+
+    def _apply_logging_settings(self) -> None:
+        enabled = bool(getattr(self._config, "record_logs", True))
+        days = normalize_retention_days(getattr(self._config, "log_retention_days", DEFAULT_RETENTION_DAYS))
+        if self._logbook is not None:
+            try:
+                self._logbook.configure(enabled, days)
+            except Exception:
+                pass
+        if self._manager is not None:
+            try:
+                self._manager.configure_logging(self._logbook, enabled)
+            except Exception:
+                pass
+        if self._log_handler is not None:
+            self._log_handler.enabled = enabled
 
     def _save_config(self) -> None:
         try:
@@ -237,6 +284,11 @@ class Plugin(CW2Plugin):
         bound = []
         for device_id in (self._config.bound_devices or {}):
             bound.append({"id": device_id, "name": names.get(device_id, "遥控端")})
+        if self._logbook is not None:
+            try:
+                self._logbook.maintain()
+            except Exception:
+                pass
         download_dir = self._download_dir()
         try:
             downloads = self._apk_download_manager().snapshot()
@@ -266,6 +318,9 @@ class Plugin(CW2Plugin):
             "pluginDir": str(PLUGIN_DIR),
             "version": PLUGIN_VERSION,
             "preferPhone": bool(getattr(self._config, "prefer_phone", True)),
+            "recordLogs": bool(getattr(self._config, "record_logs", True)),
+            "logRetentionDays": int(self._logbook.retention_days if self._logbook is not None else normalize_retention_days(getattr(self._config, "log_retention_days", DEFAULT_RETENTION_DAYS))),
+            "logPath": str(self._logbook.path) if self._logbook is not None else "",
         }
 
     @Slot(bool)
@@ -278,6 +333,47 @@ class Plugin(CW2Plugin):
         self._save_config()
         if self._manager is not None:
             self._manager.set_prefer_phone(value)
+
+    @Slot(bool)
+    def setRecordLogs(self, value: bool) -> None:
+        """允许用户决定是否记录插件日志；关闭只停止新增，已有日志仍按保留天数清理。"""
+        value = bool(value)
+        if bool(getattr(self._config, "record_logs", True)) == value:
+            return
+        self._config.record_logs = value
+        self._save_config()
+        self._apply_logging_settings()
+
+    @Slot(int)
+    def setLogRetentionDays(self, days: int) -> None:
+        """设置日志自动清理的保留天数（1/3/7/14/30 天）。"""
+        try:
+            value = int(days)
+        except (TypeError, ValueError):
+            return
+        if value not in ALLOWED_RETENTION_DAYS:
+            value = DEFAULT_RETENTION_DAYS
+        if int(getattr(self._config, "log_retention_days", DEFAULT_RETENTION_DAYS)) == value:
+            return
+        self._config.log_retention_days = value
+        self._save_config()
+        self._apply_logging_settings()
+
+    @Slot(result=bool)
+    def clearWatchLogs(self) -> bool:
+        """立即清空已有日志（不改变是否记录日志的设置）。"""
+        ok = False
+        if self._logbook is not None:
+            try:
+                ok = self._logbook.clear()
+            except Exception:
+                ok = False
+        if self._manager is not None:
+            try:
+                self._manager.recent_log.clear()
+            except Exception:
+                pass
+        return ok
 
     @Slot(bool)
     def setEnabled(self, value: bool) -> None:

@@ -377,8 +377,103 @@ PluginPage {
     SettingCard {
         Layout.fillWidth: true
         icon.name: "ic_fluent_document_text_20_regular"
+        title: "日志记录"
+        description: "由你决定是否记录蓝牙连接、配对、同步与错误日志；日志保存在插件目录的 logs 文件夹中，超过保留天数后自动清理旧日志。"
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        text: "记录日志"
+                        font.bold: true
+                        color: Theme.currentTheme.colors.textColor
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: page.info.recordLogs === true
+                              ? "已开启：会记录并保存最近的蓝牙 / 配对 / 同步 / 错误日志。"
+                              : "已关闭：不再新增日志；已有日志仍可在下方查看，并按保留时间自动清理。"
+                    }
+                }
+                Switch {
+                    id: recordLogsSwitch
+                    objectName: "recordLogsSwitch"
+                    checked: page.info.recordLogs === true
+                    onCheckedChanged: {
+                        if (page.ready && backend && checked !== (page.info.recordLogs === true)) {
+                            backend.setRecordLogs(checked)
+                            page.reload()
+                        }
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Theme.currentTheme.colors.textColor
+                text: "日志自动清理：保留 " + (page.info.logRetentionDays || 7) + " 天（到期自动删除更早的日志）"
+            }
+
+            RowLayout {
+                spacing: 8
+                Repeater {
+                    model: [
+                        { days: 1, label: "1 天" },
+                        { days: 3, label: "3 天" },
+                        { days: 7, label: "7 天" },
+                        { days: 14, label: "14 天" },
+                        { days: 30, label: "30 天" }
+                    ]
+                    delegate: Button {
+                        text: (page.info.logRetentionDays || 7) === modelData.days ? "✓ " + modelData.label : modelData.label
+                        onClicked: {
+                            if (!backend) return
+                            backend.setLogRetentionDays(modelData.days)
+                            page.showMessage(true, "日志自动清理：保留 " + modelData.label)
+                            page.reload()
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                spacing: 10
+                Button {
+                    text: "立即清空日志"
+                    onClicked: {
+                        if (!backend) return
+                        var ok = backend.clearWatchLogs()
+                        page.showMessage(ok, "已清空插件日志")
+                        page.reload()
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    color: Theme.currentTheme.colors.textSecondaryColor
+                    text: page.info.logPath || ""
+                }
+            }
+        }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        icon.name: "ic_fluent_document_text_20_regular"
         title: "最近日志"
-        description: "排障时可以把下面几行发给开发者。"
+        description: "排障时可以把下面几行发给开发者；旧日志会在到达保留天数后自动清理。"
 
         ColumnLayout {
             Layout.fillWidth: true
@@ -389,6 +484,14 @@ PluginPage {
                 wrapMode: Text.Wrap
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: "插件版本 " + (page.info.version || "—")
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                visible: (page.info.log || []).length === 0
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: page.info.recordLogs === true ? "暂无日志。" : "暂无日志；记录日志已关闭，打开上方开关后才会继续记录。"
             }
 
             Repeater {

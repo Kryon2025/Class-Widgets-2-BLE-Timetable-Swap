@@ -57,6 +57,8 @@ class BridgeManager(QObject):
         self._last_digest: Optional[str] = None
         self._running = False
         self.recent_log: deque[str] = deque(maxlen=60)
+        self._logbook: Any = None
+        self._log_enabled = True
         self._timer = QTimer(self)
         self._timer.setInterval(200)
         self._timer.timeout.connect(self.process_events)
@@ -70,6 +72,7 @@ class BridgeManager(QObject):
             return
         self._running = True
         self._last_digest = None
+        self.last_error = ""
         self.events = queue.Queue()
         self._transport = self._transport_factory(self.events)
         try:
@@ -107,9 +110,30 @@ class BridgeManager(QObject):
         transport = self._transport
         return bool(transport is not None and transport.connected)
 
+    def configure_logging(self, logbook: Any = None, enabled: bool = True) -> None:
+        """设置是否记录日志，并从持久日志簿恢复最近几行（关闭时不读取新记录）。"""
+        self._logbook = logbook
+        self._log_enabled = bool(enabled)
+        self.recent_log.clear()
+        # 已有日志始终可查看（并受自动清理约束）；关闭时只是不再追加新日志。
+        if self._logbook is not None:
+            try:
+                self.recent_log.extend(self._logbook.tail(self.recent_log.maxlen or 60))
+            except Exception:
+                pass
+
     def _log(self, text: str) -> None:
-        stamp = datetime.now().strftime("%H:%M:%S")
-        self.recent_log.append(f"[{stamp}] {text}")
+        if not getattr(self, "_log_enabled", True):
+            return
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{stamp}] {text}"
+        self.recent_log.append(line)
+        book = self._logbook
+        if book is not None:
+            try:
+                book.append(line)
+            except Exception:
+                pass
         try:
             log.info(text)
         except Exception:
@@ -161,7 +185,9 @@ class BridgeManager(QObject):
         self.detail = detail or ""
         if state == STATUS_READY:
             self.last_ready_at = time.time()
-            self._log(f"手表已连接：{detail}")
+            # 新连接成功即清除上一次订阅失败等旧错误，避免成功状态旁边继续显示过期错误
+            self.last_error = ""
+            self._log(f"遥控端已连接：{detail}")
             transport = self._transport
             if transport is not None:
                 try:

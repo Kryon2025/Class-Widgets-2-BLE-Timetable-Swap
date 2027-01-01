@@ -292,6 +292,33 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.manager.status_snapshot()["state"], "scanning")
         self.assertFalse(self.manager.connected)
 
+    def test_last_error_cleared_after_ready(self):
+        self.manager.events.put({"type": "status", "state": "error", "detail": "BleakCharacteristicNotFoundError"})
+        self.manager.process_events()
+        self.assertIn("CharacteristicNotFound", self.manager.status_snapshot()["lastError"])
+        self.fake.connected = True
+        self.manager.events.put({"type": "status", "state": "ready", "detail": "已连接 遥控端"})
+        self.manager.process_events()
+        snap = self.manager.status_snapshot()
+        self.assertEqual(snap["lastError"], "")
+        self.assertEqual(snap["state"], "ready")
+        self.assertIn("已连接", snap["label"])
+
+    def test_logging_toggle_persists_and_restores_history(self):
+        from bridge.logbook import LogBook
+        with tempfile.TemporaryDirectory() as tmp:
+            book = LogBook(tmp, enabled=True, retention_days=7)
+            self.manager.configure_logging(book, True)
+            self.manager._log("first line")
+            self.assertIn("first line", book.path.read_text(encoding="utf-8"))
+            self.manager.configure_logging(book, False)
+            self.manager._log("while disabled")
+            self.assertNotIn("while disabled", book.path.read_text(encoding="utf-8"))
+            self.assertTrue(any("first line" in line for line in self.manager.status_snapshot()["log"]))
+            fresh = BridgeManager(self.svc)
+            fresh.configure_logging(book, False)
+            self.assertTrue(any("first line" in line for line in fresh.status_snapshot()["log"]))
+
     def test_stop(self):
         self.manager.start  # noqa: B018 - 仅确认方法存在
         # 使用真实 start/stop 会启动线程，这里用 fake 验证 stop 清理路径
