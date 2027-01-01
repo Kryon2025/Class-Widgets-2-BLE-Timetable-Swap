@@ -185,6 +185,7 @@ def build_state(app, config, plugin_version: str = "0.1.0",
                 "color": subject.color or "",
                 "teacher": subject.teacher or "",
                 "location": subject.location or "",
+                "icon": getattr(subject, "icon", "") or "",
             })
 
     entries: list[dict[str, Any]] = []
@@ -256,6 +257,51 @@ def build_state(app, config, plugin_version: str = "0.1.0",
             "endMin": end_min,
         })
 
+    # 明日课表：同样走宿主 get_day_entries（会应用调休映射），供手表「明日课表」页使用。
+    tomorrow_entries: list[dict[str, Any]] = []
+    tomorrow_date = (now + timedelta(days=1)).date()
+    if schedule is not None:
+        try:
+            from src.core.schedule.service import ScheduleServices  # type: ignore
+            day_obj_t = ScheduleServices(app).get_day_entries(schedule, now + timedelta(days=1))
+        except Exception:
+            day_obj_t = None
+        raw_t = []
+        if day_obj_t is not None:
+            for entry in getattr(day_obj_t, "entries", []) or []:
+                entry_type = str(getattr(entry.type, "value", entry.type))
+                if entry_type not in ("class", "activity"):
+                    continue
+                raw_t.append(entry)
+        raw_t.sort(key=lambda e: (_minutes(getattr(e, "startTime", "")), _minutes(getattr(e, "endTime", ""))))
+        for entry in raw_t:
+            entry_type = str(getattr(entry.type, "value", entry.type))
+            effective_subject_id = getattr(entry, "subjectId", "") or ""
+            subject = subjects_map.get(effective_subject_id)
+            title = getattr(entry, "title", None) or ""
+            if entry.id in base_subject_by_id and base_subject_by_id[entry.id] != effective_subject_id:
+                title = ""
+            subject_name = (subject.name or "") if subject is not None else ""
+            start_min = _minutes(entry.startTime)
+            end_min = _minutes(entry.endTime)
+            name = title or subject_name or ("活动" if entry_type == "activity" else "未命名")
+            tomorrow_entries.append({
+                "id": entry.id,
+                "type": entry_type,
+                "start": entry.startTime,
+                "end": entry.endTime,
+                "subjectId": getattr(entry, "subjectId", None) or "",
+                "subjectName": subject_name,
+                "title": title,
+                "name": name,
+                "color": (getattr(subject, "color", None) or "") if subject is not None else "",
+                "teacher": (getattr(subject, "teacher", None) or "") if subject is not None else "",
+                "location": (getattr(subject, "location", None) or "") if subject is not None else "",
+                "status": "upcoming",
+                "startMin": start_min,
+                "endMin": end_min,
+            })
+
     current = next((e for e in entries if e["status"] == "current"), None)
     next_entry = next((e for e in entries if e["status"] == "next"), None)
     progress = 0.0
@@ -326,6 +372,12 @@ def build_state(app, config, plugin_version: str = "0.1.0",
             "start": next_entry["start"] if next_entry else "",
             "startMin": next_entry["startMin"] if next_entry else 0,
         },
+        "tomorrow": {
+            "date": tomorrow_date.strftime("%Y-%m-%d"),
+            "weekday": tomorrow_date.isoweekday(),
+            "weekdayName": weekday_name(tomorrow_date.isoweekday()),
+            "entries": tomorrow_entries,
+        },
         "reschedule": {k: reschedule_map[k] for k in sorted(reschedule_map)},
         "days": days,
         "subjects": subject_list,
@@ -338,6 +390,7 @@ def state_digest(state: dict[str, Any]) -> str:
     """只对「课表内容」做摘要，排除每秒变化的时间字段，用于判断是否需要推送。"""
     payload = {
         "today": state.get("today"),
+        "tomorrow": state.get("tomorrow"),
         "reschedule": state.get("reschedule"),
         "subjects": state.get("subjects"),
     }
@@ -350,3 +403,74 @@ def state_summary(state: dict[str, Any]) -> str:
     today = state.get("today") or {}
     entries = today.get("entries") or []
     return f"{today.get('date', '')} {today.get('weekdayName', '')} · 第{today.get('absoluteWeek', '?')}周 · {len(entries)} 节"
+
+def _week_rule_to_json(weeks: Any) -> Any:
+    """把宿主 WeekRule（enum / int / list）转成手表端可解析的 JSON 值。"""
+    if weeks is None:
+        return "all"
+    val = getattr(weeks, "value", weeks)
+    if isinstance(val, (str, int, float, bool)):
+        return val
+    if isinstance(val, (list, tuple)):
+        return list(val)
+    return str(val)
+
+
+def export_timetable(app) -> Optional[dict[str, Any]]:
+    """导出整张官方课表（含全部星期与周次规则、科目图标），供手表保存为独立本机课表。
+
+    只读；随 export_schedule 命令按需发送，不放进每秒/每次状态心跳里，避免 BLE 负载过大。
+    """
+    schedule = _schedule(app)
+    if schedule is None:
+        return None
+    meta = getattr(schedule, "meta", None)
+    subject_list_out: list[dict[str, Any]] = []
+    for subject in getattr(schedule, "subjects", []) or []:
+        subject_list_out.append({
+            "id": getattr(subject, "id", "") or "",
+            "name": getattr(subject, "name", "") or "",
+            "simplifiedName": getattr(subject, "simplifiedName", "") or "",
+            "teacher": getattr(subject, "teacher", "") or "",
+            "location": getattr(subject, "location", "") or "",
+            "icon": getattr(subject, "icon", "") or "",
+            "color": getattr(subject, "color", "") or "",
+        })
+    days_out: list[dict[str, Any]] = []
+    for day in getattr(schedule, "days", []) or []:
+        raw_dow = getattr(day, "dayOfWeek", None)
+        if raw_dow is None:
+            continue
+        if isinstance(raw_dow, int):
+            dows = [raw_dow]
+        else:
+            try:
+                dows = [int(x) for x in raw_dow]
+            except (TypeError, ValueError):
+                dows = []
+        entries_out: list[dict[str, Any]] = []
+        for entry in getattr(day, "entries", []) or []:
+            entry_type = str(getattr(entry.type, "value", entry.type))
+            if entry_type not in ("class", "activity"):
+                continue
+            entries_out.append({
+                "type": entry_type,
+                "start": getattr(entry, "startTime", "") or "",
+                "end": getattr(entry, "endTime", "") or "",
+                "subjectId": getattr(entry, "subjectId", None) or "",
+                "title": getattr(entry, "title", None) or "",
+            })
+        entries_out.sort(key=lambda e: (_minutes(e["start"]), _minutes(e["end"])))
+        days_out.append({
+            "dayOfWeek": dows,
+            "weeks": _week_rule_to_json(getattr(day, "weeks", None)),
+            "date": getattr(day, "date", None),
+            "entries": entries_out,
+        })
+    return {
+        "name": getattr(schedule, "name", "") or getattr(meta, "name", "") or "",
+        "maxWeekCycle": int(getattr(meta, "maxWeekCycle", 1) or 1),
+        "startDate": str(getattr(meta, "startDate", "") or ""),
+        "subjects": subject_list_out,
+        "days": days_out,
+    }

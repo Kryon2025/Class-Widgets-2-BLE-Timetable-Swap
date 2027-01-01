@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import os
 import secrets
 import time
 from datetime import date, datetime, timedelta
@@ -23,6 +24,7 @@ from .protocol import PROTOCOL_VERSION
 from .state import (
     build_state,
     effective_context,
+    export_timetable,
     read_reschedule_map,
     weekday_name,
 )
@@ -318,8 +320,13 @@ class HostService:
             if handler is None or name.startswith("_"):
                 raise HostError(f"电脑端不认识这个操作: {name[:32]}")
             message = handler(args)
-            return [{"t": "res", "id": req_id, "ok": True, "message": message or "完成",
-                     "state": self.build_state()}]
+            response: dict[str, Any] = {"t": "res", "id": req_id, "ok": True, "message": message or "完成",
+                                        "state": self.build_state()}
+            if name == "export_schedule":
+                timetable = export_timetable(self.app)
+                if timetable is not None:
+                    response["timetable"] = timetable
+            return [response]
         except HostError as exc:
             return self._error_response(req_id, str(exc))
         except (TypeError, ValueError, KeyError) as exc:
@@ -365,6 +372,40 @@ class HostService:
         return text
 
     # ── 各命令实现 ───────────────────────────────────────────
+
+
+    # ── 翻页笔 / 导出课表（独立 CW2） ─────────────────────────
+    def _cmd_flip_page(self, args: dict[str, Any]) -> str:
+        """把翻页笔按键注入当前前台窗口（仅 Windows；使用 user32.keybd_event）。"""
+        action = str(args.get("action") or "").strip().lower()
+        if action in ("next", "pagedown", "下一页", "下一张"):
+            vk, label = 0x22, "下一页"
+        elif action in ("prev", "pageup", "previous", "上一页", "上一张"):
+            vk, label = 0x21, "上一页"
+        elif action in ("fullscreen", "f5"):
+            vk, label = 0x74, "全屏（F5）"
+        elif action in ("esc", "exit"):
+            vk, label = 0x1B, "退出（Esc）"
+        elif action in ("play", "space"):
+            vk, label = 0x20, "播放/暂停（空格）"
+        else:
+            raise HostError("未知的翻页动作")
+        if os.name != "nt":
+            raise HostError("翻页笔目前只支持 Windows 电脑")
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.keybd_event(vk, 0, 0, 0)
+            user32.keybd_event(vk, 0, 2, 0)
+        except Exception as exc:  # noqa: BLE001
+            raise HostError(f"发送按键失败: {exc.__class__.__name__}")
+        return "已发送：" + label
+
+    def _cmd_export_schedule(self, args: dict[str, Any]) -> str:
+        timetable = export_timetable(self.app)
+        if timetable is None:
+            raise HostError("电脑端当前没有已加载的课表")
+        return "已导出课表：" + (timetable.get("name") or "当前课表")
 
     def _cmd_state(self, args: dict[str, Any]) -> str:
         return "已同步"

@@ -38,7 +38,7 @@ from bridge.host_service import HostService, generate_pair_code
 from bridge.protocol import describe_error
 
 PLUGIN_ID = "com.kryon.cw2watch"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.2.0"
 
 
 class _LoguruBridge(logging.Handler):
