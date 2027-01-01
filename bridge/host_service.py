@@ -86,6 +86,10 @@ class HostService:
         self._pair_failures = 0
         self._pair_locked_until = 0.0
         self.commands_handled = 0
+        # 最近一次配对成功事件（供设置页「添加设备」独立窗口轮询绑定结果）
+        self.last_pair_at = 0.0
+        self.last_paired_device_id = ""
+        self.last_paired_device_name = ""
 
     # ── 基础工具 ────────────────────────────────────────────
 
@@ -283,7 +287,10 @@ class HostService:
         self.authed = True
         self.last_seen = time.time()
         self._persist()
-        log.info("手表已配对: %s (%s)", name, device_id)
+        self.last_pair_at = time.time()
+        self.last_paired_device_id = device_id
+        self.last_paired_device_name = name
+        log.info("遥控端已配对: %s (%s)", name, device_id)
         return [{"t": "pair_ok", "proto": PROTOCOL_VERSION, "token": token, **self._host_info()}]
 
     def _on_unpair(self, msg: dict[str, Any]) -> list[dict[str, Any]]:

@@ -322,6 +322,9 @@ class SessionTests(HostLogicBase):
         self.assertTrue(self.svc.authed)
         self.assertEqual(self.config.bound_devices, {"watch-abc": token})
         self.assertEqual(self.config.device_names, {"watch-abc": "OPPO Watch X2"})
+        self.assertGreater(self.svc.last_pair_at, 0)
+        self.assertEqual(self.svc.last_paired_device_id, "watch-abc")
+        self.assertEqual(self.svc.last_paired_device_name, "OPPO Watch X2")
         self.assertGreaterEqual(self.saved["plugin"], 1)
         # 已配对后 hello 带 token
         out = self.svc.handle({"t": "hello", "proto": 1, "device": "watch-abc", "name": "我的表", "token": token})

@@ -33,6 +33,12 @@ class FakeBackend(QObject):
         self.pushed = 0
         self.downloads = []
         self.dl_state = "idle"
+        self.add_kind = ""
+        self.add_status = "idle"
+        self.add_code = ""
+        self.add_device_name = ""
+        self.add_device_id = ""
+        self.add_cancel = 0
 
     @Slot(result="QVariantMap")
     def getWatchStatus(self):
@@ -94,6 +100,26 @@ class FakeBackend(QObject):
         self.downloads.append((kind, bool(use_mirror)))
         self.dl_state = "downloading"
         return True
+
+    @Slot(str, result="QVariantMap")
+    def beginAddDevice(self, kind):
+        self.add_kind = str(kind)
+        self.add_status = "waiting"
+        self.pairCode = "246810"
+        self.add_code = self.pairCode
+        self.add_device_name = ""
+        self.add_device_id = ""
+        return {"active": True, "status": "waiting", "kind": self.add_kind, "code": self.pairCode, "deviceName": "", "deviceId": ""}
+
+    @Slot(result="QVariantMap")
+    def getAddDeviceState(self):
+        return {"active": self.add_status in ("waiting", "success"), "status": self.add_status, "kind": self.add_kind,
+                "code": self.pairCode, "deviceName": self.add_device_name, "deviceId": self.add_device_id}
+
+    @Slot()
+    def cancelAddDevice(self):
+        self.add_cancel += 1
+        self.add_status = "idle"
 
 
 class Bridge(QObject):
@@ -194,6 +220,34 @@ def main() -> int:
     ev("reload()")
     app.processEvents()
     check(ev("info.apkDownloads.phone.state") == "done", "完成态刷新", ev("info.apkDownloads.phone"))
+    # ── 添加设备独立窗口 ───────────────────────────────────────
+    check(ev("typeof openAddDeviceWindow") == "function", "提供添加设备窗口入口")
+    ev("openAddDeviceWindow()")
+    app.processEvents()
+    # 注意：qml_check 直接创建 PluginPage 而没有外层宿主 Window，offscreen 下子 Window 的 visible 无法置真；
+    # 真实宿主里 settings.qml 位于主窗口内，已用独立探针确认可见（false→true）。这里验证步骤与状态转换。
+    check(ev("addWindowStep") == "kind", "打开添加设备窗口后第一步显示设备分类", ev("addWindowStep"))
+    check(ev("addWindowKindCount") == 3, "分类包含手表 / 手机 / 其他", ev("addWindowKindCount"))
+    check([ev("addWindowKind0"), ev("addWindowKind1"), ev("addWindowKind2")] == ["watch", "phone", "other"], "分类顺序正确")
+    ev('addDeviceSelectKind("watch")')
+    ev("addDeviceNext()")
+    app.processEvents()
+    check(backend.add_kind == "watch", "下一步把所选分类交给后端", backend.add_kind)
+    check(ev("addWindowStep") == "code", "下一步进入配对码步骤", ev("addWindowStep"))
+    check(ev("addWindowCode") == "246810", "显示随机配对码", ev("addWindowCode"))
+    ev("backend.regeneratePairCode()")
+    ev("addDevicePoll()")
+    check(ev("addWindowCode") == "654321", "更换配对码后刷新显示", ev("addWindowCode"))
+    backend.add_status = "success"
+    backend.add_device_name = "测试手表"
+    ev("addDevicePoll()")
+    app.processEvents()
+    check(ev("addWindowStep") == "success", "绑定成功后进入成功页", ev("addWindowStep"))
+    check(ev("addWindowDeviceName") == "测试手表", "成功页显示已绑定设备名", ev("addWindowDeviceName"))
+    ev("closeAddDeviceWindow()")
+    app.processEvents()
+    check(ev("addWindowStep") == "success", "成功后仍停留在成功页等待自动关闭")
+    check(backend.add_cancel >= 1, "关闭窗口通知后端结束向导，回到插件页", backend.add_cancel)
     print("QML CHECK OK")
     del obj
     return 0

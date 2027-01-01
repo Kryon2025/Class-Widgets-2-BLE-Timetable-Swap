@@ -40,7 +40,7 @@ from bridge.logbook import ALLOWED_RETENTION_DAYS, DEFAULT_RETENTION_DAYS, LogBo
 from bridge.protocol import describe_error
 
 PLUGIN_ID = "com.kryon.cw2watch"
-PLUGIN_VERSION = "0.2.1"
+PLUGIN_VERSION = "0.3.0"
 
 
 class _LoguruBridge(logging.Handler):
@@ -87,6 +87,7 @@ class Plugin(CW2Plugin):
         self._log_handler: Optional[_LoguruBridge] = None
         self._apk_downloads: Optional[ApkDownloadManager] = None
         self._logbook: Optional[LogBook] = None
+        self._add_device: Optional[dict[str, Any]] = None
 
     # ── 生命周期 ─────────────────────────────────────────────
 
@@ -271,6 +272,60 @@ class Plugin(CW2Plugin):
             logger.exception("[cw2watch] 启动蓝牙桥接失败")
 
     # ── 设置页 backend（QML 里通过 backend.xxx() 调用）────────────
+
+    def _add_device_state(self) -> dict[str, Any]:
+        """添加设备向导的当前状态；pair_ok 且晚于本次向导开始即视为绑定成功。"""
+        session = self._add_device
+        if not session:
+            return {"active": False, "status": "idle", "kind": "", "code": "", "deviceName": "", "deviceId": ""}
+        if session.get("status") == "waiting" and self._service is not None:
+            try:
+                paired_at = float(getattr(self._service, "last_pair_at", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                paired_at = 0.0
+            if paired_at >= float(session.get("started_at", 0.0)):
+                session["status"] = "success"
+                session["deviceName"] = str(getattr(self._service, "last_paired_device_name", "") or "新设备")
+                session["deviceId"] = str(getattr(self._service, "last_paired_device_id", "") or "")
+        return {
+            "active": True,
+            "status": str(session.get("status", "waiting")),
+            "kind": str(session.get("kind", "other")),
+            "code": str(getattr(self._config, "pair_code", "") or session.get("code", "")),
+            "deviceName": str(session.get("deviceName", "")),
+            "deviceId": str(session.get("deviceId", "")),
+        }
+
+    @Slot(str, result="QVariantMap")
+    def beginAddDevice(self, kind: str) -> dict[str, Any]:
+        """打开添加设备窗口的下一步：建立随机配对码并开始等待新设备绑定。"""
+        category = str(kind or "other")
+        if category not in ("watch", "phone", "other"):
+            category = "other"
+        self._config.pair_code = generate_pair_code()
+        self._save_config()
+        self._add_device = {
+            "kind": category,
+            "code": str(self._config.pair_code),
+            "started_at": time.time(),
+            "status": "waiting",
+            "deviceName": "",
+            "deviceId": "",
+        }
+        if self._config.enabled:
+            try:
+                self._start_bridge()
+            except Exception:
+                pass
+        return self._add_device_state()
+
+    @Slot(result="QVariantMap")
+    def getAddDeviceState(self) -> dict[str, Any]:
+        return self._add_device_state()
+
+    @Slot()
+    def cancelAddDevice(self) -> None:
+        self._add_device = None
 
     @Slot(result="QVariantMap")
     def getWatchStatus(self) -> dict[str, Any]:

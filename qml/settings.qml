@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window 2.15 as QuickWindow
 import RinUI
 import ClassWidgets.Plugins
 
@@ -16,6 +17,16 @@ PluginPage {
     property bool ready: false
     property string message: ""
     property bool messageOk: true
+
+    // 添加设备独立窗口状态（绑定到窗口，供页面/测试读取）
+    property bool addWindowVisible: addDeviceWindow.visible
+    property string addWindowStep: addDeviceWindow.step
+    property string addWindowCode: addDeviceWindow.code
+    property string addWindowDeviceName: addDeviceWindow.deviceName
+    property int addWindowKindCount: addDeviceWindow.kindOptions.length
+    property string addWindowKind0: addDeviceWindow.kindOptions[0].key
+    property string addWindowKind1: addDeviceWindow.kindOptions[1].key
+    property string addWindowKind2: addDeviceWindow.kindOptions[2].key
 
     Component.onCompleted: {
         reload()
@@ -43,6 +54,29 @@ PluginPage {
         messageOk = ok
         message = text
     }
+
+    function openAddDeviceWindow() {
+        if (!addDeviceWindow.visible) addDeviceWindow.openWindow()
+    }
+
+    // 供宿主/测试从插件页访问独立窗口状态与动作
+    function addDeviceWindowState() {
+        var keys = []
+        for (var i = 0; i < addDeviceWindow.kindOptions.length; i++) keys.push(addDeviceWindow.kindOptions[i].key)
+        return {
+            visible: addDeviceWindow.visible,
+            step: addDeviceWindow.step,
+            code: addDeviceWindow.code,
+            selectedKind: addDeviceWindow.selectedKind,
+            kindCount: addDeviceWindow.kindOptions.length,
+            kindKeys: keys,
+            deviceName: addDeviceWindow.deviceName
+        }
+    }
+    function addDeviceSelectKind(key) { addDeviceWindow.selectedKind = key }
+    function addDeviceNext() { addDeviceWindow.nextFromKind() }
+    function addDevicePoll() { addDeviceWindow.pollState() }
+    function closeAddDeviceWindow() { addDeviceWindow.closeWindow() }
 
     SettingCard {
         Layout.fillWidth: true
@@ -207,11 +241,17 @@ PluginPage {
         Layout.fillWidth: true
         icon.name: "ic_fluent_phone_check_update_20_regular"
         title: "已配对的遥控端"
-        description: "换手机/手表、或把设备送修前，可以在这里解除绑定。"
+        description: "点击「添加设备」在新窗口中按步骤绑定手机、手表或其他设备；换设备或送修前可以在这里解除绑定。"
 
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 8
+
+            Button {
+                text: "添加设备"
+                highlighted: true
+                onClicked: page.openAddDeviceWindow()
+            }
 
             Text {
                 visible: (page.info.boundDevices || []).length === 0
@@ -503,6 +543,423 @@ PluginPage {
                     font.pixelSize: 12
                     color: Theme.currentTheme.colors.textSecondaryColor
                     text: "" + modelData
+                }
+            }
+        }
+    }
+
+    // ── 添加设备：独立模态窗口（不嵌在插件页里）────────────────────
+    QuickWindow.Window {
+        id: addDeviceWindow
+        width: 620
+        height: 640
+        minimumWidth: 520
+        minimumHeight: 560
+        visible: false
+        title: "添加设备"
+        modality: Qt.ApplicationModal
+        flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
+        color: Theme.currentTheme.colors.backgroundColor
+
+        property string step: "kind"          // kind → code → success
+        property string selectedKind: ""
+        property string code: ""
+        property string deviceName: ""
+        property string errorText: ""
+        property var kindOptions: [
+            { key: "watch", title: "手表", glyph: "⌚", desc: "OPPO Watch X2 等智能手表\n使用 CW2Watch 应用" },
+            { key: "phone", title: "手机", glyph: "▯", desc: "Android 手机\n使用 CW2 课表（CW2Phone）" },
+            { key: "other", title: "其他", glyph: "◇", desc: "其他支持蓝牙换课协议的设备\n与手表 / 手机共用配对流程" }
+        ]
+
+        function kindTitle(key) {
+            for (var i = 0; i < kindOptions.length; i++) {
+                if (kindOptions[i].key === key) return kindOptions[i].title
+            }
+            return "设备"
+        }
+
+        function openWindow() {
+            step = "kind"
+            selectedKind = ""
+            code = ""
+            deviceName = ""
+            errorText = ""
+            visible = true
+        }
+
+        function nextFromKind() {
+            if (!backend || !selectedKind) return
+            if (page.info.enabled !== true) {
+                errorText = "请先打开插件页顶部的「蓝牙换课」总开关，再添加设备。"
+                return
+            }
+            var s = backend.beginAddDevice(selectedKind)
+            if (s && s.code && s.code.length > 0) {
+                code = s.code
+                step = "code"
+                errorText = ""
+            } else {
+                errorText = "无法开始添加设备，请确认插件已启用"
+            }
+        }
+
+        function pollState() {
+            if (!backend) return
+            var s = backend.getAddDeviceState()
+            if (!s) return
+            if (s.code) code = s.code
+            if (s.status === "success") {
+                deviceName = s.deviceName || "新设备"
+                step = "success"
+                addSuccessTimer.restart()
+            }
+        }
+
+        function closeWindow() {
+            if (page.ready && backend) {
+                backend.cancelAddDevice()
+                page.reload()
+            }
+            visible = false
+        }
+
+        onVisibleChanged: {
+            if (!visible && page.ready && backend) {
+                backend.cancelAddDevice()
+                page.reload()
+            }
+        }
+
+        // 等待绑定时轮询后端：新设备配对成功即进入成功页，随后自动关闭回到插件页
+        Timer {
+            interval: 500
+            repeat: true
+            running: addDeviceWindow.visible && addDeviceWindow.step === "code"
+            onTriggered: addDeviceWindow.pollState()
+        }
+
+        Timer {
+            id: addSuccessTimer
+            interval: 1300
+            repeat: false
+            onTriggered: addDeviceWindow.closeWindow()
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.currentTheme.colors.backgroundColor
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 28
+                spacing: 14
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 3
+                        Text {
+                            text: "添加设备"
+                            font.pixelSize: 24
+                            font.bold: true
+                            color: Theme.currentTheme.colors.textColor
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            color: Theme.currentTheme.colors.textSecondaryColor
+                            text: addDeviceWindow.step === "kind"
+                                  ? "选择设备类型，下一步会生成随机配对码"
+                                  : (addDeviceWindow.step === "code"
+                                     ? "请在 " + addDeviceWindow.kindTitle(addDeviceWindow.selectedKind) + " 上输入配对码"
+                                     : "设备已绑定到当前电脑")
+                        }
+                    }
+                    Button {
+                        text: "关闭"
+                        onClicked: addDeviceWindow.closeWindow()
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Theme.currentTheme.colors.controlBorderColor
+                }
+
+                // 步骤条
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Text {
+                        text: (addDeviceWindow.step === "kind" ? "● " : "✓ ") + "1 选择类型"
+                        color: addDeviceWindow.step === "kind" ? Theme.currentTheme.colors.primaryColor : Theme.currentTheme.colors.systemSuccessColor
+                        font.bold: addDeviceWindow.step === "kind"
+                    }
+                    Text { text: "›"; color: Theme.currentTheme.colors.textSecondaryColor }
+                    Text {
+                        text: (addDeviceWindow.step === "code" ? "● " : (addDeviceWindow.step === "success" ? "✓ " : "○ ")) + "2 配对码"
+                        color: addDeviceWindow.step === "code" ? Theme.currentTheme.colors.primaryColor : (addDeviceWindow.step === "success" ? Theme.currentTheme.colors.systemSuccessColor : Theme.currentTheme.colors.textSecondaryColor)
+                        font.bold: addDeviceWindow.step === "code"
+                    }
+                    Text { text: "›"; color: Theme.currentTheme.colors.textSecondaryColor }
+                    Text {
+                        text: (addDeviceWindow.step === "success" ? "✓ " : "○ ") + "3 绑定完成"
+                        color: addDeviceWindow.step === "success" ? Theme.currentTheme.colors.primaryColor : Theme.currentTheme.colors.textSecondaryColor
+                        font.bold: addDeviceWindow.step === "success"
+                    }
+                }
+
+                // ── 第 1 步：分类选择 ───────────────────────────────
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 12
+                    visible: addDeviceWindow.step === "kind"
+
+                    Text {
+                        text: "选择要添加的设备分类"
+                        font.pixelSize: 14
+                        font.bold: true
+                        color: Theme.currentTheme.colors.textColor
+                    }
+
+                    Repeater {
+                        model: addDeviceWindow.kindOptions
+                        delegate: Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 96
+                            radius: 12
+                            color: addDeviceWindow.selectedKind === modelData.key
+                                   ? Theme.currentTheme.colors.controlSecondaryColor
+                                   : Theme.currentTheme.colors.backgroundAcrylicColor
+                            border.width: addDeviceWindow.selectedKind === modelData.key ? 2 : 1
+                            border.color: addDeviceWindow.selectedKind === modelData.key
+                                          ? Theme.currentTheme.colors.primaryColor
+                                          : Theme.currentTheme.colors.controlBorderColor
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                spacing: 14
+                                Rectangle {
+                                    width: 48
+                                    height: 48
+                                    radius: 10
+                                    color: Theme.currentTheme.colors.controlColor
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.glyph
+                                        font.pixelSize: 24
+                                        color: Theme.currentTheme.colors.primaryColor
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 3
+                                    Text {
+                                        text: modelData.title
+                                        font.pixelSize: 16
+                                        font.bold: true
+                                        color: Theme.currentTheme.colors.textColor
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        font.pixelSize: 12
+                                        color: Theme.currentTheme.colors.textSecondaryColor
+                                        text: modelData.desc
+                                    }
+                                }
+                                Text {
+                                    visible: addDeviceWindow.selectedKind === modelData.key
+                                    text: "✓"
+                                    font.pixelSize: 20
+                                    font.bold: true
+                                    color: Theme.currentTheme.colors.primaryColor
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: addDeviceWindow.selectedKind = modelData.key
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            visible: addDeviceWindow.errorText !== ""
+                            text: addDeviceWindow.errorText
+                            color: Theme.currentTheme.colors.systemCriticalColor
+                        }
+                        Button {
+                            text: "下一步"
+                            highlighted: true
+                            enabled: addDeviceWindow.selectedKind !== ""
+                            onClicked: addDeviceWindow.nextFromKind()
+                        }
+                    }
+                }
+
+                // ── 第 2 步：随机配对码 + 等待绑定动画 ──────────────
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 14
+                    visible: addDeviceWindow.step === "code"
+
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: "正在添加" + addDeviceWindow.kindTitle(addDeviceWindow.selectedKind) + "。请在设备应用「连接」页输入下面的 6 位配对码："
+                        color: Theme.currentTheme.colors.textColor
+                    }
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 360
+                        Layout.preferredHeight: 118
+                        radius: 16
+                        color: Theme.currentTheme.colors.backgroundAcrylicColor
+                        border.width: 1
+                        border.color: Theme.currentTheme.colors.controlBorderColor
+                        Text {
+                            anchors.centerIn: parent
+                            text: addDeviceWindow.code || "······"
+                            font.family: "Consolas"
+                            font.pixelSize: 44
+                            font.bold: true
+                            font.letterSpacing: 8
+                            color: Theme.currentTheme.colors.primaryColor
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: 12
+                        Button {
+                            text: "更换配对码"
+                            onClicked: {
+                                if (!backend) return
+                                var c = backend.regeneratePairCode()
+                                if (c) addDeviceWindow.code = c
+                                page.reload()
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            color: Theme.currentTheme.colors.textSecondaryColor
+                            text: "配对码每台电脑同一时间只有一个；更换后请让设备输入新码。"
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: Theme.currentTheme.colors.controlBorderColor
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: 10
+                        ProgressRing {
+                            Layout.alignment: Qt.AlignHCenter
+                            size: 64
+                            strokeWidth: 6
+                            indeterminate: true
+                        }
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: "正在等待设备绑定…"
+                            font.pixelSize: 15
+                            font.bold: true
+                            color: Theme.currentTheme.colors.textColor
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 12
+                            color: Theme.currentTheme.colors.textSecondaryColor
+                            text: "请保持手机 / 手表蓝牙开启并打开换课遥控端，输入上面的配对码后会自动进入下一步；绑定成功后将自动返回插件页。"
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Button {
+                            text: "上一步"
+                            onClicked: {
+                                if (backend) backend.cancelAddDevice()
+                                addDeviceWindow.step = "kind"
+                                addDeviceWindow.code = ""
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                }
+
+                // ── 第 3 步：绑定成功 ────────────────────────────────
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 12
+                    visible: addDeviceWindow.step === "success"
+
+                    Item { Layout.fillHeight: true }
+                    Rectangle {
+                        Layout.alignment: Qt.AlignHCenter
+                        width: 76
+                        height: 76
+                        radius: 38
+                        color: Theme.currentTheme.colors.systemSuccessColor
+                        Text {
+                            anchors.centerIn: parent
+                            text: "✓"
+                            font.pixelSize: 40
+                            font.bold: true
+                            color: "#ffffff"
+                        }
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "绑定成功"
+                        font.pixelSize: 24
+                        font.bold: true
+                        color: Theme.currentTheme.colors.textColor
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: (addDeviceWindow.deviceName || "新设备") + " 已添加到当前电脑"
+                        font.pixelSize: 14
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "即将返回插件页…"
+                        font.pixelSize: 12
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                    }
+                    Item { Layout.fillHeight: true }
                 }
             }
         }
